@@ -1,0 +1,4 @@
+.venv
+osm_cache.json
+build_map.py
+__pycache__

@@ -1,0 +1,7 @@
+.venv/
+osm_cache.json
+__pycache__/
+.vercel/
+.wrangler
+public/
+.DS_Store

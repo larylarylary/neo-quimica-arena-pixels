@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="description" content="Diorama em pixel art da Neo Química Arena e entorno, em Itaquera, São Paulo, feito com dados do OpenStreetMap.">
+<title>Neo Química Arena · pixels</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: #000; color: #cfcfcf; overflow: hidden;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; -webkit-tap-highlight-color: transparent; }
+  body { display: flex; flex-direction: column; }
+  header { text-align: center; padding: max(14px, env(safe-area-inset-top)) 12px 4px; pointer-events: none; }
+  h1 { font-size: 13px; font-weight: 600; letter-spacing: .32em; color: #f2f2f2; }
+  header p { font-size: 10px; letter-spacing: .24em; color: #6d6d6d; margin-top: 6px; }
+  main { flex: 1; position: relative; display: flex; align-items: center; justify-content: center; min-height: 0; }
+  canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; touch-action: none; cursor: crosshair; }
+  #tip { position: fixed; left: 0; top: 0; pointer-events: none; padding: 5px 8px 4px; background: #000;
+    color: #fff; border: 1px solid #fff; font-size: 11px; letter-spacing: .08em; white-space: nowrap;
+    opacity: 0; transition: opacity .12s; z-index: 2; }
+  #tip.on { opacity: 1; }
+  #tip small { display: block; color: #8a8a8a; font-size: 9px; letter-spacing: .18em; text-transform: uppercase; margin-top: 2px; }
+  footer { text-align: center; font-size: 10px; color: #5a5a5a; padding: 4px 12px max(12px, env(safe-area-inset-bottom)); }
+  footer a { color: #8a8a8a; text-decoration: none; border-bottom: 1px solid #333; }
+  footer a:hover { color: #fff; }
+  #msg { position: absolute; font-size: 11px; color: #777; letter-spacing: .2em; }
+</style>
+</head>
+<body>
+<header>
+  <h1>NEO QUÍMICA ARENA</h1>
+  <p>ITAQUERA · SÃO PAULO</p>
+</header>
+<main>
+  <canvas id="c" aria-label="Diorama em pixel art da Neo Química Arena e entorno"></canvas>
+  <div id="msg">CARREGANDO…</div>
+</main>
+<div id="tip"></div>
+<footer>dados © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a></footer>
+
+<script>
+(() => {
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  const tip = document.getElementById('tip');
+  const msg = document.getElementById('msg');
+  const reduzido = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const TIPOS = { estadio: 'estádio', estacao: 'estação', parque: 'praça / parque', predio: 'edifício',
+                  area: 'área', via: 'via', trilho: 'trilho' };
+
+  // ---------- util
+  const rgba = (r, g, b, a = 255) => (a << 24) | (b << 16) | (g << 8) | r;   // little-endian
+  const hex = h => { const n = parseInt(h.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; };
+  const rnd = (a, b) => a + Math.random() * (b - a);
+
+  // reamostra uma polilinha em passos de 1 px: [{x,y,nx,ny}]
+  function reamostrar(pts) {
+    const out = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [x0, y0] = pts[i], [x1, y1] = pts[i + 1];
+      const L = Math.hypot(x1 - x0, y1 - y0);
+      if (!L) continue;
+      const nx = -(y1 - y0) / L, ny = (x1 - x0) / L;
+      for (let s = 0; s < L; s += 1) out.push({ x: x0 + (x1 - x0) * s / L, y: y0 + (y1 - y0) * s / L, nx, ny });
+    }
+    return out;
+  }
+
+  Promise.all([
+    fetch('data.json').then(r => r.json()),
+    new Promise((ok, erro) => { const i = new Image(); i.onload = () => ok(i); i.onerror = erro; i.src = 'map.png'; })
+  ]).then(([D, img]) => iniciar(D, img)).catch(e => {
+    msg.textContent = 'ERRO AO CARREGAR (sirva via http, não file://)';
+    console.error(e);
+  });
+
+  function iniciar(D, img) {
+    msg.remove();
+    const W = img.width, H = img.height;          // H inclui a base do diorama
+    cv.width = W; cv.height = H;
+
+    // pixels base
+    ctx.drawImage(img, 0, 0);
+    const baseData = ctx.getImageData(0, 0, W, H);
+    const base = new Uint32Array(baseData.data.buffer.slice(0));
+    const frame = ctx.createImageData(W, H);
+    const buf = new Uint32Array(frame.data.buffer);
+
+    // ---------- torcida: pixels com a cor da arquibancada
+    const [sr, sg, sb] = hex(D.cor_arquibancada);
+    // tolerância de ±4 por canal: alguns navegadores aplicam gestão de cor ao PNG
+    const perto = c => (c >>> 24) === 255 && Math.abs((c & 255) - sr) <= 4 &&
+      Math.abs((c >> 8 & 255) - sg) <= 4 && Math.abs((c >> 16 & 255) - sb) <= 4;
+    const est = D.estadio, ecx = est.x + est.w / 2, ecy = est.y + est.h / 2;
+    const torcida = [];
+    for (let i = 0; i < base.length; i++) if (perto(base[i])) {
+      const x = i % W, y = (i / W) | 0;
+      torcida.push({ i, ang: Math.atan2(y - ecy, x - ecx), v: Math.random() < .5 ? 1 : 0, t: rnd(0, 1) });
+    }
+    cv.dataset.torcida = torcida.length;
+    const BRANCO = rgba(236, 236, 236), PRETO = rgba(8, 8, 8), CINZA = rgba(90, 90, 92);
+
+    // ---------- trens
+    const trens = [];
+    for (const t of D.trilhos) {
+      const path = reamostrar(t.pontos);
+      if (path.length < 20) continue;
+      const n = Math.max(1, Math.round(path.length / 110));
+      for (let k = 0; k < n * 2; k++) {
+        trens.push({
+          path, metro: t.tipo === 'subway', dir: k % 2 ? 1 : -1,
+          pos: rnd(0, path.length), vel: t.tipo === 'subway' ? rnd(14, 20) : rnd(10, 15),
+          len: t.tipo === 'subway' ? 11 : 14, pausa: 0
+        });
+      }
+    }
+
+    // ---------- carros
+    const carros = [];
+    for (const a of D.avenidas) {
+      const path = reamostrar(a.pontos);
+      if (path.length < 6) continue;
+      let n = Math.round(path.length / 16);
+      // trechos curtos: carro só às vezes, pra não lotar os cruzamentos
+      if (n === 0 && Math.random() < path.length / 16) n = 1;
+      for (let k = 0; k < n; k++) {
+        const dir = a.mao_unica ? 1 : (k % 2 ? 1 : -1);
+        carros.push({ path, dir, faixa: a.mao_unica ? 0 : (dir > 0 ? 1 : -1),
+                      pos: rnd(0, path.length), vel: rnd(12, 26) });
+      }
+    }
+
+    // ---------- futebol: 5 x 5 de 1 px no gramado (coordenadas a = largura, b = comprimento)
+    const CP = D.campo;
+    const Wf = CP.vertical ? CP.x1 - CP.x0 - 2 : CP.y1 - CP.y0 - 2;
+    const Lf = CP.vertical ? CP.y1 - CP.y0 - 2 : CP.x1 - CP.x0 - 2;
+    const noCampo = (a, b) => CP.vertical ? [CP.x0 + 1 + a, CP.y0 + 1 + b] : [CP.x0 + 1 + b, CP.y0 + 1 + a];
+    const BASE_POS = [[.5, .03], [.28, .22], [.72, .22], [.35, .5], [.65, .5]];   // goleiro + 4, time que defende b = 0
+    const jogadores = [];
+    for (const time of [0, 1]) for (const [k, [u, v]] of BASE_POS.entries()) {
+      const hu = time ? 1 - u : u, hv = time ? 1 - v : v;
+      jogadores.push({ time, gk: k === 0, hu, hv, a: hu * Wf, b: hv * Lf, vel: rnd(2.6, 3.6), espera: 0 });
+    }
+    const bola = { a: Wf / 2, b: Lf / 2, va: 0, vb: 0, dono: null };
+    const placar = [0, 0];
+    function recomecar() { Object.assign(bola, { a: Wf / 2, b: Lf / 2, va: 0, vb: 0 }); for (const j of jogadores) { j.a = j.hu * Wf; j.b = j.hv * Lf; j.espera = .6; } }
+    function chutar(j) {
+      const ataca = j.time ? 0 : Lf;                  // gol que esse time ataca
+      const perto = Math.abs(ataca - j.b) < Lf * .38;
+      let alvo;
+      if (perto || Math.random() < .15) alvo = [Wf / 2 + rnd(-1.6, 1.6), ataca + (j.time ? -1 : 1)];
+      else {
+        const comp = jogadores.filter(o => o.time === j.time && o !== j && !o.gk);
+        const o = comp[(Math.random() * comp.length) | 0];
+        alvo = [o.a + rnd(-.8, .8), o.b + (j.time ? -1 : 1) * rnd(0, 2)];
+      }
+      const da = alvo[0] - bola.a, db = alvo[1] - bola.b, d = Math.hypot(da, db) || 1, f = rnd(7, 11);
+      bola.va = da / d * f; bola.vb = db / d * f;
+      j.espera = .5;
+    }
+    function jogar(dt) {
+      // bola: atrito + quica nas laterais; gol se cruza a linha de fundo entre as traves
+      bola.a += bola.va * dt; bola.b += bola.vb * dt;
+      const atr = Math.exp(-1.6 * dt); bola.va *= atr; bola.vb *= atr;
+      if (bola.a < 0) { bola.a = 0; bola.va *= -.6; } else if (bola.a > Wf) { bola.a = Wf; bola.va *= -.6; }
+      if (bola.b < 0 || bola.b > Lf) {
+        if (Math.abs(bola.a - Wf / 2) <= 1.6) { placar[bola.b < 0 ? 1 : 0]++; golT = 1.2; recomecar(); return; }
+        bola.b = Math.max(0, Math.min(Lf, bola.b)); bola.vb *= -.6;
+      }
+      // quem está mais perto da bola em cada time vai nela; o resto acompanha a jogada
+      for (const time of [0, 1]) {
+        let melhor = null, md = 1e9;
+        for (const j of jogadores) if (j.time === time && !j.gk) {
+          const d = Math.hypot(j.a - bola.a, j.b - bola.b); if (d < md) { md = d; melhor = j; }
+        }
+        for (const j of jogadores) if (j.time === time) {
+          j.espera -= dt;
+          let ta, tb;
+          if (j === melhor) { ta = bola.a; tb = bola.b; }
+          else if (j.gk) { ta = Wf / 2 + (bola.a - Wf / 2) * .4; tb = j.hv * Lf; }
+          else { ta = j.hu * Wf * .7 + bola.a * .3; tb = (j.hv + (bola.b / Lf - .5) * .45) * Lf; }
+          const da = ta - j.a, db = tb - j.b, d = Math.hypot(da, db);
+          const v = (j === melhor ? j.vel * 1.25 : j.vel * .7) * dt;
+          if (d > .05) { j.a += da / d * Math.min(v, d); j.b += db / d * Math.min(v, d); }
+          if (j.espera <= 0 && Math.hypot(j.a - bola.a, j.b - bola.b) < .7) chutar(j);
+        }
+      }
+    }
+    let golT = 0;
+    const COR_TIME = [rgba(14, 14, 14), rgba(214, 46, 46)], COR_BOLA = rgba(255, 214, 80);
+
+    // ---------- nuvens: blobs de pixel gerados uma vez
+    function blob() {
+      const w = (rnd(14, 30)) | 0, h = (rnd(6, 11)) | 0, px = [];
+      const bolhas = Array.from({ length: 5 }, () => ({ x: rnd(3, w - 3), y: rnd(h * .35, h - 2), r: rnd(2.5, h * .55) }));
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++)
+        if (bolhas.some(b => (x - b.x) ** 2 + ((y - b.y) * 1.3) ** 2 < b.r * b.r)) px.push([x, y]);
+      const topo = new Set();
+      const tem = new Set(px.map(p => p[0] + ',' + p[1]));
+      for (const [x, y] of px) if (!tem.has(x + ',' + (y - 1))) topo.add(x + ',' + y);
+      return { w, h, px, topo };
+    }
+    const nuvens = Array.from({ length: 5 }, (_, k) => ({
+      ...blob(), x: rnd(-40, W), y: rnd(-4, H - 30), vel: rnd(1.6, 3.4)
+    }));
+
+    // ---------- labels / tooltip
+    let foco = null, focoTimer = 0;
+    function labelMaisProximo(mx, my) {
+      let melhor = null, md = 1e9;
+      for (const l of D.labels) {
+        const peso = l.tipo === 'estadio' ? .45 : l.tipo === 'estacao' ? .6 : 1;
+        const d = Math.hypot(l.x - mx, l.y - my) * peso;
+        if (d < md) { md = d; melhor = l; }
+      }
+      return md < 14 ? melhor : null;
+    }
+    function apontar(e) {
+      const r = cv.getBoundingClientRect();
+      const mx = (e.clientX - r.left) / r.width * W, my = (e.clientY - r.top) / r.height * H;
+      if (mx < -4 || my < -4 || mx > W + 4 || my > H + 4) return esconder();
+      const l = labelMaisProximo(mx, my);
+      if (!l) return esconder();
+      foco = l;
+      tip.innerHTML = '';
+      tip.append(l.nome);
+      const s = document.createElement('small'); s.textContent = TIPOS[l.tipo] || ''; tip.append(s);
+      tip.classList.add('on');
+      const tw = tip.offsetWidth, th = tip.offsetHeight;
+      let x = e.clientX + 14, y = e.clientY - th - 12;
+      if (x + tw > innerWidth - 6) x = e.clientX - tw - 14;
+      if (y < 6) y = e.clientY + 18;
+      tip.style.transform = `translate(${Math.max(6, x)}px, ${y}px)`;
+      clearTimeout(focoTimer);
+      if (e.pointerType === 'touch') focoTimer = setTimeout(esconder, 2600);
+    }
+    function esconder() { foco = null; tip.classList.remove('on'); }
+    cv.addEventListener('pointermove', apontar);
+    cv.addEventListener('pointerdown', apontar);
+    cv.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch') esconder(); });
+
+    // ---------- tamanho: escala inteira em pixels do aparelho quando possível
+    function ajustar() {
+      const m = cv.parentElement.getBoundingClientRect();
+      const dpr = devicePixelRatio || 1;
+      const k = Math.min((m.width - 16) / W, (m.height - 8) / H);
+      const ki = Math.floor(k * dpr) / dpr;
+      const s = ki * dpr >= 2 ? ki : k;
+      cv.style.width = (W * s) + 'px';
+      cv.style.height = (H * s) + 'px';
+    }
+    addEventListener('resize', ajustar);
+    ajustar();
+
+    // ---------- desenho
+    const put = (x, y, c) => {
+      x = Math.round(x); y = Math.round(y);
+      if (x < 0 || y < 0 || x >= W || y >= H) return;
+      const i = y * W + x;
+      if (base[i] >>> 24) buf[i] = c;          // só sobre o mapa
+    };
+    function mistura(i, r, g, b, a) {
+      const c = buf[i], ca = c >>> 24;
+      if (!ca) { buf[i] = rgba(r, g, b, (a * 255) | 0); return; }
+      const cr = c & 255, cg = c >> 8 & 255, cb = c >> 16 & 255;
+      buf[i] = rgba(cr + (r - cr) * a, cg + (g - cg) * a, cb + (b - cb) * a, ca);
+    }
+    function sombra(i, f) {
+      const c = buf[i];
+      if (!(c >>> 24)) return;
+      buf[i] = rgba((c & 255) * f, (c >> 8 & 255) * f, (c >> 16 & 255) * f, c >>> 24);
+    }
+
+    let t0 = performance.now(), T = 0, onda = 0;
+    function passo(agora) {
+      const dt = Math.min(.05, (agora - t0) / 1000) * (reduzido ? .35 : 1);
+      t0 = agora; T += dt;
+      buf.set(base);
+
+      // torcida: preto e branco piscando + "ola" que dá a volta no estádio
+      onda = (onda + dt * 1.4) % (Math.PI * 2);
+      const tick = reduzido ? .015 : .06;
+      for (const p of torcida) {
+        p.t -= dt;
+        if (p.t <= 0) { p.v = Math.random() < .5 ? 1 : 0; p.t = rnd(.08, .6); }
+        let d = Math.abs(p.ang + Math.PI - onda); d = Math.min(d, Math.PI * 2 - d);
+        buf[p.i] = d < .28 ? BRANCO : (p.v ? (Math.random() < tick ? CINZA : BRANCO) : PRETO);
+      }
+
+      // telões
+      for (const [k, tl] of D.teloes.entries()) {
+        const fase = golT > 0 ? 4 + (Math.floor(T * 10) % 2) : Math.floor(T * 3 + k) % 6;
+        for (let y = 0; y < tl.h; y++) for (let x = 0; x < tl.w; x++) {
+          let on;
+          if (fase < 2) on = ((x + y + Math.floor(T * 8)) % 3) === 0;    // letreiro correndo
+          else if (fase < 4) on = (x + y) % 2 === (fase % 2);            // xadrez piscando
+          else on = fase === 4;                                          // flash
+          put(tl.x + x, tl.y + y, on ? BRANCO : rgba(20, 20, 20));
+        }
+      }
+
+      // futebol (depois de um gol, os telões piscam e a bola some um instante)
+      jogar(dt);
+      if (golT > 0) golT -= dt;
+      for (const j of jogadores) { const [x, y] = noCampo(j.a, j.b); put(x, y, COR_TIME[j.time]); }
+      if (golT <= .6) { const [x, y] = noCampo(bola.a, bola.b); put(x, y, COR_BOLA); }
+
+      // carros (2 px: farol à frente, lanterna atrás)
+      for (const c of carros) {
+        c.pos += c.vel * dt * c.dir;
+        const L = c.path.length;
+        if (c.pos >= L) c.pos -= L; else if (c.pos < 0) c.pos += L;
+        const i = c.pos | 0, p = c.path[i], q = c.path[Math.min(L - 1, Math.max(0, i - c.dir))];
+        const ox = p.nx * c.faixa, oy = p.ny * c.faixa;
+        put(p.x + ox, p.y + oy, rgba(255, 236, 170));
+        put(q.x + ox, q.y + oy, rgba(214, 52, 48));
+      }
+
+      // trens
+      for (const tr of trens) {
+        if (tr.pausa > 0) { tr.pausa -= dt; continue; }
+        tr.pos += tr.vel * dt * tr.dir;
+        const L = tr.path.length;
+        if (tr.pos > L + tr.len) { tr.pos = -tr.len; tr.pausa = rnd(.5, 3); continue; }
+        if (tr.pos < -tr.len) { tr.pos = L + tr.len; tr.pausa = rnd(.5, 3); continue; }
+        for (let k = 0; k < tr.len; k++) {
+          const i = Math.round(tr.pos - k * tr.dir);
+          if (i < 0 || i >= L) continue;
+          const p = tr.path[i];
+          let c;
+          if (k === 0) c = rgba(255, 250, 220);                         // farol
+          else if (k === tr.len - 1) c = rgba(200, 40, 36);             // lanterna
+          else if (tr.metro) c = k % 4 === 0 ? rgba(150, 150, 158) : rgba(210, 210, 216);
+          else c = k % 5 === 0 ? rgba(120, 120, 126) : rgba(186, 188, 192);
+          put(p.x, p.y, c);
+        }
+      }
+
+      // destaque do lugar apontado
+      if (foco && Math.floor(T * 4) % 2 === 0) {
+        const fx = Math.round(foco.x), fy = Math.round(foco.y);
+        for (const [dx, dy] of [[-3, 0], [3, 0], [0, -3], [0, 3], [-2, 0], [2, 0], [0, -2], [0, 2]])
+          put(fx + dx, fy + dy, BRANCO);
+      }
+
+      // nuvens: sombra no chão + nuvem
+      for (const n of nuvens) {
+        n.x += n.vel * dt;
+        if (n.x > W + 10) { Object.assign(n, blob(), { x: -40, y: rnd(-4, H - 30), vel: rnd(1.6, 3.4) }); }
+        const nx = Math.round(n.x), ny = Math.round(n.y);
+        for (const [x, y] of n.px) {
+          const sx = nx + x + 7, sy = ny + y + 9;
+          if (sx >= 0 && sy >= 0 && sx < W && sy < H) sombra(sy * W + sx, .72);
+        }
+        for (const [x, y] of n.px) {
+          const X = nx + x, Y = ny + y;
+          if (X < 0 || Y < 0 || X >= W || Y >= H) continue;
+          const top = n.topo.has(x + ',' + y);
+          mistura(Y * W + X, top ? 250 : 214, top ? 250 : 216, top ? 252 : 224, top ? .9 : .78);
+        }
+      }
+
+      ctx.putImageData(frame, 0, 0);
+      requestAnimationFrame(passo);
+    }
+    requestAnimationFrame(passo);
+  }
+})();
+</script>
+</body>
+</html>

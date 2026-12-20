@@ -1,0 +1,9 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nqa",
+  "compatibility_date": "2026-12-16",
+  // public/ é montada pelo ./publicar.sh (só index.html, data.json, map.png)
+  "assets": { "directory": "public" },
+  "workers_dev": false,
+  "routes": [{ "pattern": "nqa.binbashlary.com", "custom_domain": true }]
+}
